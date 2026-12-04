@@ -29,11 +29,18 @@ class HexKeyboardView(context: Context) : View(context) {
 
     var listener: Listener? = null
 
+    private var theme: GlideHiveTheme = GlideHiveThemes.midnight
+    private var isLeftHand: Boolean = false
     private var heightScalePct: Int = GlideHivePrefs.DEFAULT_HEIGHT_SCALE
     private var holdMs: Int = GlideHivePrefs.DEFAULT_HOLD_MS
     private var heartGlow: Boolean = GlideHivePrefs.DEFAULT_HEART_GLOW
     private var liveMidGlide: Boolean = GlideHivePrefs.DEFAULT_LIVE_MID_GLIDE
+    private var glideGuideEnabled: Boolean = GlideHivePrefs.DEFAULT_GLIDE_GUIDE
+    private var showSubLabels: Boolean = GlideHivePrefs.DEFAULT_SHOW_SUB_LABELS
     private var isUppercase: Boolean = true
+
+    // Glide Guide next-letter glow weights ('A'..'Z' -> 0.25f..1.0f)
+    private var guideWeights: Map<Char, Float> = emptyMap()
 
     private class RenderedHex(
         val def: HexKeyDef,
@@ -92,6 +99,8 @@ class HexKeyboardView(context: Context) : View(context) {
     // Paints
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val guideFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val guideStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val mainTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -112,11 +121,10 @@ class HexKeyboardView(context: Context) : View(context) {
     }
     private val popupBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#1E293B")
     }
     private val popupBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4f
+        strokeWidth = 4.5f
     }
     private val popupTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -124,16 +132,21 @@ class HexKeyboardView(context: Context) : View(context) {
     }
     private val popupSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        color = Color.parseColor("#94A3B8")
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
     }
     private val trailPath = Path()
     private val popupRect = RectF()
 
     fun applyConfig(prefs: GlideHivePrefs) {
+        theme = prefs.getTheme()
+        isLeftHand = prefs.hand.equals("left", ignoreCase = true)
         heightScalePct = prefs.heightScale
         holdMs = prefs.holdMs
         heartGlow = prefs.heartGlow
         liveMidGlide = prefs.liveMidGlide
+        glideGuideEnabled = prefs.glideGuide
+        showSubLabels = prefs.showSubLabels
+        if (width > 0) rebuildGeometry(width.toFloat())
         requestLayout()
         invalidate()
     }
@@ -141,6 +154,13 @@ class HexKeyboardView(context: Context) : View(context) {
     fun setUppercase(upper: Boolean) {
         if (isUppercase != upper) {
             isUppercase = upper
+            invalidate()
+        }
+    }
+
+    fun setGuideWeights(weights: Map<Char, Float>) {
+        if (guideWeights != weights) {
+            guideWeights = weights
             invalidate()
         }
     }
@@ -181,7 +201,7 @@ class HexKeyboardView(context: Context) : View(context) {
             }
             rh.path.close()
         }
-        mainTextPaint.textSize = max(hexW * 0.42f, 28f)
+        mainTextPaint.textSize = max(hexW * 0.40f, 27f)
         altTextPaint.textSize = max(hexW * 0.21f, 15f)
     }
 
@@ -189,6 +209,19 @@ class HexKeyboardView(context: Context) : View(context) {
         super.onDraw(canvas)
         val rx = (hexW / 2f) * 0.955f
         val ry = (hexH / 2f) * 0.955f
+        val mainCenterOffsetY = -(mainTextPaint.ascent() + mainTextPaint.descent()) * 0.5f
+        val altCenterOffsetY = -(altTextPaint.ascent() + altTextPaint.descent()) * 0.5f
+
+        // Hand-aware midline offsets:
+        // Right-handed -> every sub-label sits on the LEFT midline, main letter nudged slightly right.
+        // Left-handed  -> every sub-label mirrors to the RIGHT midline, main letter nudged slightly left.
+        // Zero divider line between sub-label and main letter.
+        val subOffsetX = if (isLeftHand) rx * 0.48f else -rx * 0.48f
+        val mainOffsetX = if (!showSubLabels) 0f else if (isLeftHand) -rx * 0.14f else rx * 0.14f
+
+        val guideR = Color.red(theme.guideGlow)
+        val guideG = Color.green(theme.guideGlow)
+        val guideB = Color.blue(theme.guideGlow)
 
         // 1. Draw Hexagonal Honeycomb
         for (rh in renderedHexes) {
@@ -196,30 +229,32 @@ class HexKeyboardView(context: Context) : View(context) {
             val tier = rh.def.tier
 
             val baseFill = if (!heartGlow) {
-                Color.parseColor("#16202E")
+                theme.keyFillUniform
             } else when (tier) {
-                0 -> Color.parseColor("#2A2216")
-                1 -> Color.parseColor("#182638")
-                2 -> Color.parseColor("#141E2C")
-                else -> Color.parseColor("#101824")
+                0 -> theme.keyFillTier0
+                1 -> theme.keyFillTier1
+                2 -> theme.keyFillTier2
+                else -> theme.keyFillTier3
             }
 
             fillPaint.color = if (isActive) {
-                if (tier == 0 && heartGlow) Color.parseColor("#4A381D") else Color.parseColor("#264362")
-            } else baseFill
+                if (tier == 0 && heartGlow) theme.keyActiveHeartFill else theme.keyActiveFill
+            } else {
+                baseFill
+            }
 
             strokePaint.color = if (isActive) {
-                Color.parseColor("#38BDF8")
+                theme.activeStroke
             } else if (!heartGlow) {
-                Color.argb(55, 148, 163, 184)
+                theme.strokeUniform
             } else when (tier) {
-                0 -> Color.argb(210, 245, 158, 11)
-                1 -> Color.argb(120, 56, 189, 248)
-                2 -> Color.argb(65, 148, 163, 184)
-                else -> Color.argb(40, 148, 163, 184)
+                0 -> theme.strokeTier0
+                1 -> theme.strokeTier1
+                2 -> theme.strokeTier2
+                else -> theme.strokeTier3
             }
             strokePaint.strokeWidth = when {
-                isActive -> 3.5f
+                isActive -> 3.8f
                 tier == 0 && heartGlow -> 3.2f
                 tier == 1 && heartGlow -> 2.4f
                 else -> 1.8f
@@ -228,25 +263,46 @@ class HexKeyboardView(context: Context) : View(context) {
             canvas.drawPath(rh.path, fillPaint)
             canvas.drawPath(rh.path, strokePaint)
 
-            // Secondary corner digit / symbol legend
-            val isDigit = rh.def.alt.length == 1 && rh.def.alt[0].isDigit()
-            altTextPaint.color = if (isDigit) Color.parseColor("#38BDF8") else Color.parseColor("#F59E0B")
-            altTextPaint.alpha = 225
-            canvas.drawText(
-                rh.def.alt,
-                rh.cx + rx * 0.34f,
-                rh.cy - ry * 0.28f,
-                altTextPaint
-            )
+            // Optional Glide Guide next-letter glow ring
+            if (glideGuideEnabled && !isActive) {
+                val guideW = guideWeights[rh.def.key.uppercaseChar()] ?: 0f
+                if (guideW > 0.05f) {
+                    val fillAlpha = ((if (theme.isDark) 34 else 42) * guideW).toInt().coerceIn(8, 70)
+                    guideFillPaint.color = Color.argb(fillAlpha, guideR, guideG, guideB)
+                    canvas.drawPath(rh.path, guideFillPaint)
 
-            // Main letter positioned slightly higher for better thumb visibility
-            mainTextPaint.color = if (tier == 0 && heartGlow) {
-                Color.parseColor("#FDE68A")
-            } else {
-                Color.parseColor("#F8FAFC")
+                    val strokeAlpha = (95 + 150 * guideW).toInt().coerceIn(95, 245)
+                    guideStrokePaint.color = Color.argb(strokeAlpha, guideR, guideG, guideB)
+                    guideStrokePaint.strokeWidth = 2.6f + 1.8f * guideW
+                    canvas.drawPath(rh.path, guideStrokePaint)
+                }
             }
+
+            // Secondary midline digit / symbol legend (clean open spacing, no divider line)
+            if (showSubLabels && rh.def.alt.isNotEmpty()) {
+                val isDigit = rh.def.alt.length == 1 && rh.def.alt[0].isDigit()
+                altTextPaint.color = if (isDigit) theme.altDigit else theme.altSymbol
+                altTextPaint.alpha = 235
+
+                // Anchor underscore slightly lower than midline so '-' and '_' are unmistakable
+                val extraAltY = if (rh.def.alt == "_") ry * 0.22f else 0f
+                canvas.drawText(
+                    rh.def.alt,
+                    rh.cx + subOffsetX,
+                    rh.cy + altCenterOffsetY + extraAltY,
+                    altTextPaint
+                )
+            }
+
+            // Main letter cleanly centred vertically and gently offset away from sub-label
+            mainTextPaint.color = if (tier == 0 && heartGlow) theme.heartText else theme.mainText
             val label = if (isUppercase) rh.def.key.uppercaseChar().toString() else rh.def.key.toString()
-            canvas.drawText(label, rh.cx, rh.cy + hexH * 0.11f, mainTextPaint)
+            canvas.drawText(
+                label,
+                rh.cx + mainOffsetX,
+                rh.cy + mainCenterOffsetY,
+                mainTextPaint
+            )
         }
 
         // 2. Draw Glowing Glide Trail
@@ -256,11 +312,23 @@ class HexKeyboardView(context: Context) : View(context) {
             for (i in 1 until trailCount) {
                 trailPath.lineTo(trailPxX[i], trailPxY[i])
             }
-            glowTrailPaint.color = Color.argb((72 * trailAlpha).toInt().coerceIn(0, 255), 56, 189, 248)
+            val glowAlpha = ((if (theme.isDark) 78 else 65) * trailAlpha).toInt().coerceIn(0, 255)
+            glowTrailPaint.color = Color.argb(
+                glowAlpha,
+                Color.red(theme.trailGlow),
+                Color.green(theme.trailGlow),
+                Color.blue(theme.trailGlow)
+            )
             glowTrailPaint.strokeWidth = max(hexW * 0.30f, 16f)
             canvas.drawPath(trailPath, glowTrailPaint)
 
-            coreTrailPaint.color = Color.argb((235 * trailAlpha).toInt().coerceIn(0, 255), 125, 211, 252)
+            val coreAlpha = (235 * trailAlpha).toInt().coerceIn(0, 255)
+            coreTrailPaint.color = Color.argb(
+                coreAlpha,
+                Color.red(theme.trailCore),
+                Color.green(theme.trailCore),
+                Color.blue(theme.trailCore)
+            )
             coreTrailPaint.strokeWidth = max(hexW * 0.11f, 6f)
             canvas.drawPath(trailPath, coreTrailPaint)
         }
@@ -268,18 +336,19 @@ class HexKeyboardView(context: Context) : View(context) {
         // 3. Draw Floating Tap / Hold Preview Bubble
         val sh = startHex
         if (showPopup && !isGlide && sh != null) {
-            val bw = max(hexW * 1.28f, 90f)
-            val bh = max(hexH * 1.05f, 86f)
+            val bw = max(hexW * 1.34f, 96f)
+            val bh = max(hexH * 1.08f, 90f)
             val cx = sh.cx.coerceIn(bw / 2f + 8f, width - bw / 2f - 8f)
-            val cy = max(bh / 2f + 6f, sh.cy - hexH * 0.92f)
+            val cy = max(bh / 2f + 6f, sh.cy - hexH * 0.94f)
 
             popupRect.set(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
-            popupBorderPaint.color = if (longPressTriggered) Color.parseColor("#F59E0B") else Color.parseColor("#38BDF8")
+            popupBgPaint.color = theme.popupBg
+            popupBorderPaint.color = if (longPressTriggered) theme.altSymbol else theme.activeStroke
             canvas.drawRoundRect(popupRect, 24f, 24f, popupBgPaint)
             canvas.drawRoundRect(popupRect, 24f, 24f, popupBorderPaint)
 
-            popupTextPaint.textSize = bh * 0.50f
-            popupTextPaint.color = if (longPressTriggered) Color.parseColor("#FDE68A") else Color.WHITE
+            popupTextPaint.textSize = bh * 0.48f
+            popupTextPaint.color = if (longPressTriggered) theme.altSymbol else theme.popupText
             val text = if (longPressTriggered) {
                 sh.def.alt
             } else if (isUppercase) {
@@ -290,7 +359,17 @@ class HexKeyboardView(context: Context) : View(context) {
             canvas.drawText(text, cx, cy + bh * 0.08f, popupTextPaint)
 
             popupSubPaint.textSize = bh * 0.17f
-            val sub = if (longPressTriggered) "symbol" else "hold ${sh.def.alt}"
+            popupSubPaint.color = theme.popupSubText
+            val sub = if (longPressTriggered) {
+                when {
+                    sh.def.alt == "-" -> "hyphen"
+                    sh.def.alt == "_" -> "underscore"
+                    sh.def.alt.length == 1 && sh.def.alt[0].isDigit() -> "number"
+                    else -> "symbol"
+                }
+            } else {
+                "hold ${sh.def.alt}"
+            }
             canvas.drawText(sub, cx, cy + bh * 0.36f, popupSubPaint)
         }
     }
@@ -325,7 +404,6 @@ class HexKeyboardView(context: Context) : View(context) {
             trailUY[trailCount] = pixelToUnitY(y)
             trailCount++
         } else {
-            // Downsample in place if glide is unusually long
             var j = 0
             for (i in 0 until maxTrail step 2) {
                 trailPxX[j] = trailPxX[i]
